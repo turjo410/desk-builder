@@ -43,9 +43,9 @@ export class PreloadScene extends Phaser.Scene {
 
     // ── backgrounds ──────────────────────────────────────────────────────────
     this.load.setPath('assets/images/backgrounds');
-    // Day 5 background is intentionally excluded until the annotated source is
-    // regenerated; the dorm location temporarily references bg_day1.
-    for (const d of [1, 2, 3, 4, 6, 7]) this.load.image(`bg_day${d}`, `day${d}.png`);
+    // Days 3-7 use the refreshed scene art (watch party / bus / jungle /
+    // starship / exam hall). Day 5 is back in rotation now that clean art exists.
+    for (const d of [1, 2, 3, 4, 5, 6, 7]) this.load.image(`bg_day${d}`, `day${d}.png`);
     // legacy keys for rooftop (Doom Sprint)
     this.load.image('bg_bedroom', 'day1.png');
     this.load.image('bg_rooftop', 'day2.png');
@@ -122,6 +122,17 @@ export class PreloadScene extends Phaser.Scene {
         const key = `d${day}_${name}`;
         this.load.image(key, `${name}.png`);
       }
+    }
+
+    // ── approved clean standalone sprites ──────────────────────────────────
+    // These are rebuilt directly from the user-supplied resized source files.
+    // Fixed room objects use background anchors and therefore need no overlay.
+    this.load.setPath('assets/images/sprites/clean/day1');
+    this.load.image('d1_clean_mosquito', 'mosquito.png');
+
+    this.load.setPath('assets/images/sprites/clean/day2');
+    for (const name of ['crow', 'drone', 'fly', 'phone', 'shirt', 'textbook']) {
+      this.load.image(`d2_clean_${name}`, `${name}.png`);
     }
 
     // ── legacy flat keys (Doom Sprint uses old sprite paths) ──────────────────

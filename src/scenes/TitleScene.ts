@@ -69,7 +69,7 @@ export class TitleScene extends Phaser.Scene {
     });
 
     const doomOn = Save.doomUnlocked;
-    this.makeButton(UI.CX, 258, 300, doomOn ? 'DOOM SPRINT' : 'DOOM SPRINT  🔒', doomOn ? '#D8893F' : '#5A5B66', doomOn, () => {
+    this.makeButton(UI.CX, 258, 300, doomOn ? 'DOOM SPRINT' : 'DOOM SPRINT [LOCKED]', doomOn ? '#D8893F' : '#5A5B66', doomOn, () => {
       this.startGame({ nightId: 1, mode: 'doomSprint' });
     });
     if (!doomOn) {
@@ -105,7 +105,7 @@ export class TitleScene extends Phaser.Scene {
         box.strokeRect(nx - size / 2, ny - size / 2, size, size);
       };
       drawBox(false);
-      const t = this.add.text(nx, ny, isUnlocked ? `${n}` : '🔒', {
+      const t = this.add.text(nx, ny, isUnlocked ? `${n}` : 'X', {
         fontSize: isUnlocked ? '12px' : '10px', fontFamily: '"Press Start 2P", monospace',
         color: isUnlocked ? '#E4DACB' : '#5A5B66',
       }).setOrigin(0.5);

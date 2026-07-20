@@ -28,7 +28,7 @@ export class ResultsScene extends Phaser.Scene {
     cam.fadeIn(400, 0, 0, 0);
 
     // dimmed location backdrop
-    const bgKey = data.mode === 'doomSprint' ? 'bg_rooftop' : 'bg_bedroom';
+    const bgKey = data.mode === 'doomSprint' ? 'bg_rooftop' : `bg_day${data.nightId}`;
     if (this.textures.exists(bgKey)) {
       this.add.image(0, 0, bgKey).setOrigin(0, 0).setAlpha(0.25);
     }
@@ -121,12 +121,13 @@ export class ResultsScene extends Phaser.Scene {
       }).setOrigin(0.5);
     }
 
-    // A/S grade banks carryover time onto the next night
-    const carryover = data.win && data.mode === 'campaign'
-      ? (data.grade === 'S' ? 6 : data.grade === 'A' ? 4 : 0)
+    // Strong grades earn a small, fixed carryover without trivialising the
+    // next night. This matches the campaign rules and survives retries there.
+    const carryover = data.win && data.mode === 'campaign' && (data.grade === 'A' || data.grade === 'S')
+      ? 5
       : 0;
     if (carryover > 0 && data.nightId < 7) {
-      this.add.text(UI.CX, 438, `+${carryover}s CARRYOVER TO NEXT NIGHT`, {
+      this.add.text(UI.CX, 438, `+${carryover}s TIME BANKED FOR NEXT NIGHT`, {
         fontSize: '8px', fontFamily: '"Press Start 2P", monospace', color: '#7F8D4B',
       }).setOrigin(0.5);
     }

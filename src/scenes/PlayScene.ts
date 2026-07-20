@@ -57,6 +57,14 @@ export class PlayScene extends Phaser.Scene {
   private location!: LocationDef;
   private night!: NightDef;
 
+  // ── time economy (seconds) ─────────────────────────────────────────────────
+  // Boosters add time, unhandled distractions eat into it, and whatever is left
+  // at the end of a night is banked onto the next one (see ResultsScene).
+  private readonly CLOCK_BOOST_SECONDS = 8;   // "+time" pickup
+  private readonly MISS_TIME_PENALTY   = 2;   // flat cost for ignoring a distraction
+  private readonly DISTRACTION_TIME_DRAIN = 0.7; // clock drain per draining event / sec
+  private readonly DISTRACTION_DRAIN_MAX  = 2;   // count of distractions that can stack the drain
+
   private score = 0;
   private combo = 0;
   private comboMult = 1.0;
@@ -86,6 +94,7 @@ export class PlayScene extends Phaser.Scene {
 
   // UI
   private progressBarG!: Phaser.GameObjects.Graphics;
+  private progressText!: Phaser.GameObjects.Text;
   private timerText!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
   private comboText!: Phaser.GameObjects.Text;
@@ -161,10 +170,12 @@ export class PlayScene extends Phaser.Scene {
         continue;
       }
       if (place.id !== id) issues.add(`event key/id mismatch: ${id} != ${place.id}`);
-      for (const state of ['telegraph', 'active', 'resolve'] as const) {
-        const key = this.spriteKeyForState(id, place, state);
-        if (!key) issues.add(`missing ${state} sprite mapping for ${id}`);
-        else if (!this.textures.exists(key)) issues.add(`missing ${state} texture for ${id}: ${key}`);
+      if (place.renderMode !== 'anchor') {
+        for (const state of ['telegraph', 'active', 'resolve'] as const) {
+          const key = this.spriteKeyForState(id, place, state);
+          if (!key) issues.add(`missing ${state} sprite mapping for ${id}`);
+          else if (!this.textures.exists(key)) issues.add(`missing ${state} texture for ${id}: ${key}`);
+        }
       }
     }
 
@@ -218,14 +229,9 @@ export class PlayScene extends Phaser.Scene {
     const dt = delta / 1000;
     this.clock += delta;
 
-    // Timer
+    // Timer — base countdown. Distraction drain / booster time is applied below.
     this.timeLeft -= dt;
-    if (this.timeLeft <= 0) {
-      this.timeLeft = 0;
-      if (this.mode === 'doomSprint') this.triggerDoomEnd();
-      else this.triggerFail();
-      return;
-    }
+    if (this.checkTimeOut()) return;
 
     // Cooldowns
     this.cooldowns.forEach((t, id) => {
@@ -238,17 +244,23 @@ export class PlayScene extends Phaser.Scene {
     // crossing from grace into drain cannot receive a full productive delta.
     this.updateEvents();
 
-    const distracted = this.activeEvents.some((event) => event.state === 'draining');
+    const drainingCount = this.activeEvents.reduce(
+      (n, event) => n + (event.state === 'draining' ? 1 : 0), 0);
     const recognizing = this.activeEvents.some((event) => event.state === 'grace');
     const shielded = this.activeBoost?.type === 'headphones';
-    if (distracted) {
+    if (drainingCount > 0) {
       this.perfectFocus = false;
-      if (!shielded) this.progress -= this.night.drainRate * dt;
+      if (!shielded) {
+        // An unhandled distraction drains focus AND burns the clock.
+        this.progress -= this.night.drainRate * dt;
+        this.timeLeft -= this.distractionTimeDrain(drainingCount) * dt;
+      }
     } else if (!recognizing) {
       // Grace is a neutral recognition window: no gain and no drain.
       this.progress += this.night.focusRateByPhase[this.phase] * dt;
     }
     this.progress = Phaser.Math.Clamp(this.progress, 0, 100);
+    if (this.checkTimeOut()) return;
 
     this.updatePhase();
 
@@ -294,6 +306,42 @@ export class PlayScene extends Phaser.Scene {
   private getSpawnInterval(): number {
     if (this.mode === 'doomSprint') return 3400 - this.timeFraction() * 1700;
     return this.night.spawnIntervalMs;
+  }
+
+  // ── time economy helpers ────────────────────────────────────────────────────
+  /** Ends the round when the clock hits zero. Returns true when it fired. */
+  private checkTimeOut(): boolean {
+    if (this.timeLeft > 0) return false;
+    this.timeLeft = 0;
+    if (this.mode === 'doomSprint') this.triggerDoomEnd();
+    else this.triggerFail();
+    return true;
+  }
+
+  /** Extra seconds-per-second the clock loses to active (draining) distractions. */
+  private distractionTimeDrain(count: number): number {
+    return Math.min(count, this.DISTRACTION_DRAIN_MAX) * this.DISTRACTION_TIME_DRAIN;
+  }
+
+  /** Reward time (booster). Floats a "+Ns" cue and pulses the timer. */
+  private addTime(seconds: number) {
+    this.timeLeft += seconds;
+    this.spawnFloatingScore(UI.CX, 104, `+${seconds}s`, '#7F8D4B');
+    this.pulseTimer();
+    this.refreshHUD();
+  }
+
+  /** Penalty time (missed distraction). Clamped so the clock never reads below 0. */
+  private penalizeTime(seconds: number, x = UI.CX, y = 104) {
+    this.timeLeft = Math.max(0, this.timeLeft - seconds);
+    this.spawnFloatingScore(x, y, `-${seconds}s`, '#B65358');
+    this.pulseTimer();
+  }
+
+  private pulseTimer() {
+    this.tweens.killTweensOf(this.timerText);
+    this.timerText.setScale(1);
+    this.tweens.add({ targets: this.timerText, scale: 1.28, duration: 110, yoyo: true, ease: 'Quad.Out' });
   }
 
   private getEventPool(): string[] {
@@ -367,6 +415,10 @@ export class PlayScene extends Phaser.Scene {
     }).setDepth(21);
 
     this.progressBarG = this.add.graphics().setDepth(21);
+    this.progressText = this.add.text(UI.CX, 21, '0% FOCUS', {
+      fontSize: '10px', fontFamily: '"Press Start 2P", monospace', color: '#E4DACB',
+      stroke: '#0C0B14', strokeThickness: 3,
+    }).setOrigin(0.5).setDepth(22);
 
     this.scoreText = this.add.text(UI.W - 10, 8, 'SCORE 0', {
       fontSize: '11px', fontFamily: '"Press Start 2P", monospace', color: '#B6AFA6',
@@ -430,6 +482,7 @@ export class PlayScene extends Phaser.Scene {
 
     const tc = this.timeLeft <= 10 ? '#B65358' : this.timeLeft <= 25 ? '#D8893F' : '#E4DACB';
     this.timerText.setColor(tc).setText(Math.ceil(this.timeLeft).toString());
+    this.progressText.setText(`${Math.floor(this.progress)}% FOCUS`);
     this.scoreText.setText(`SCORE ${this.score}`);
     this.comboText.setText(this.combo >= 2 ? `x${this.combo}  ${this.comboMult.toFixed(1)}x` : '');
 
@@ -535,11 +588,18 @@ export class PlayScene extends Phaser.Scene {
 
   private spawnEvent(id: string) {
     const place = this.location.events[id];
+    // Anchor mode draws a background-integrated overlay on the real room object
+    // instead of an imported sprite (whose art is baked for another scene).
+    // Explicit per-event renderMode wins; otherwise integrated-art locations use
+    // anchor mode for everything except the clean pest sprites.
+    const isPest = ['mosquito', 'fly', 'wasp', 'moth'].includes(id);
+    const anchorMode = place.renderMode === 'anchor'
+      || (Boolean(this.location.integratedArt) && !isPest);
     const initialKey = this.spriteKeyForState(id, place, 'telegraph');
-    const hasSprite = Boolean(initialKey && this.textures.exists(initialKey));
+    const hasSprite = !anchorMode && Boolean(initialKey && this.textures.exists(initialKey));
 
-    // Missing or invalid texture keys fall back to procedural art instead of
-    // leaving only an unexplained highlight box.
+    // Non-sprite events draw onto a graphics layer instead of leaving only a
+    // highlight box.
     const art = hasSprite ? undefined : this.add.graphics().setDepth(4);
     const highlight = this.add.graphics().setDepth(5);
     const hitZone = this.add.zone(place.x, place.y, place.w, place.h);
@@ -601,6 +661,7 @@ export class PlayScene extends Phaser.Scene {
       }
 
       if (ev.sprite) this.updateSpriteMotion(ev);
+      else if (ev.place.move && ev.place.move !== 'none') this.updateProceduralMotion(ev);
 
       // Only draw procedural art if no real sprite is covering this event
       if (ev.art && !ev.sprite) this.drawEventArt(ev);
@@ -708,6 +769,14 @@ export class PlayScene extends Phaser.Scene {
     sprite.setScale(scaleX, scaleY);
   }
 
+  /** Move a procedural (spriteless) roaming/hovering event's hit zone so its
+   *  overlay and highlight follow the path, matching sprite-based motion. */
+  private updateProceduralMotion(ev: ActiveEvent) {
+    ev.moveT += 0.045;
+    const moved = this.movedPos(ev);
+    ev.hitZone.setPosition(moved.x, moved.y);
+  }
+
   private eventPos(ev: ActiveEvent): { x: number; y: number } {
     if (ev.place.move) {
       return { x: ev.hitZone.x, y: ev.hitZone.y };
@@ -764,11 +833,11 @@ export class PlayScene extends Phaser.Scene {
     const frac = Phaser.Math.Clamp(1 - (this.clock - ev.activeAt) / total, 0, 1);
     const bar = ev.alertCard.getByName('deadlineBar') as Phaser.GameObjects.Graphics | null;
     if (!bar) return;
-    const w = 224;
+    const w = 264;
     bar.clear();
     const c = frac > 0.5 ? TOKENS.OLIVE_500 : frac > 0.25 ? TOKENS.LAMP_500 : TOKENS.DANGER_500;
     bar.fillStyle(c, 1);
-    bar.fillRect(2, 34, Math.round((w - 4) * frac), 3);
+    bar.fillRect(2, 38, Math.round((w - 4) * frac), 4);
 
     if (frac < 0.22 && !ev.alertCard.getData('pulsing')) {
       ev.alertCard.setData('pulsing', true);
@@ -779,26 +848,28 @@ export class PlayScene extends Phaser.Scene {
   // ── alert cards ─────────────────────────────────────────────────────────────
   private buildAlertCard(place: EventPlacement): Phaser.GameObjects.Container {
     const idx = this.activeEvents.length;
-    const w = 224, h = 40;
-    const x = 8, y = 62 + idx * 46;
+    const w = 264, h = 44;
+    const x = 10, y = 70 + idx * 50;
     const c = this.add.container(x, y);
 
     const bg = this.add.graphics();
-    bg.fillStyle(TOKENS.INK_950, 1); bg.fillRect(0, 0, w, h);
-    bg.fillStyle(TOKENS.NIGHT_800, 1); bg.fillRect(2, 2, w - 4, h - 4);
+    bg.fillStyle(TOKENS.INK_950, 0.96); bg.fillRect(0, 0, w, h);
+    bg.fillStyle(TOKENS.NIGHT_800, 0.98); bg.fillRect(2, 2, w - 4, h - 4);
     bg.fillStyle(ACCENT[place.accent], 1); bg.fillRect(2, 2, 4, h - 4);
 
     const bar = this.add.graphics().setName('deadlineBar');
     bar.fillStyle(ACCENT[place.accent], 1);
-    bar.fillRect(2, 34, w - 4, 3);
+    bar.fillRect(2, h - 6, w - 4, 4);
 
-    const icon = this.add.text(14, 17, place.icon, { fontSize: '15px' }).setOrigin(0, 0.5);
-    const txt = this.add.text(38, 17, place.shortText, {
-      fontSize: '8px', fontFamily: '"Press Start 2P", monospace', color: '#E4DACB',
-      wordWrap: { width: w - 46 },
+    const slot = this.add.text(22, 19, `${idx + 1}`, {
+      fontSize: '11px', fontFamily: '"Press Start 2P", monospace', color: '#E4DACB',
+    }).setOrigin(0.5).setName('slotNumber');
+    const txt = this.add.text(44, 19, place.shortText.toUpperCase(), {
+      fontSize: '9px', fontFamily: '"Press Start 2P", monospace', color: '#E4DACB',
+      wordWrap: { width: w - 52 },
     }).setOrigin(0, 0.5);
 
-    c.add([bg, bar, icon, txt]);
+    c.add([bg, bar, slot, txt]);
     c.setX(-w - 8);
     this.tweens.add({ targets: c, x, duration: 240, ease: 'Back.Out' });
     return c;
@@ -806,7 +877,9 @@ export class PlayScene extends Phaser.Scene {
 
   private relayoutCards() {
     this.activeEvents.forEach((e, i) => {
-      this.tweens.add({ targets: e.alertCard, y: 62 + i * 46, duration: 200, ease: 'Quad.Out' });
+      const slot = e.alertCard.getByName('slotNumber') as Phaser.GameObjects.Text | null;
+      slot?.setText(`${i + 1}`);
+      this.tweens.add({ targets: e.alertCard, y: 70 + i * 50, duration: 200, ease: 'Quad.Out' });
     });
   }
 
@@ -850,7 +923,9 @@ export class PlayScene extends Phaser.Scene {
     this.swapSprite(ev, 'resolve');
     this.cameras.main.flash(50, 255, 255, 255, false);
     this.cameras.main.shake(70, 0.003);
-    this.time.delayedCall(ev.sprite ? 280 : 160, () => {
+    // Hold the reacted state (door shut, screen off, green check) long enough
+    // to read, for both sprite crossfades and integrated procedural overlays.
+    this.time.delayedCall(280, () => {
       if (!this.activeEvents.includes(ev)) return;
       this.removeEvent(ev, true);
       this.cooldowns.set(ev.id, place.cooldownMs);
@@ -865,6 +940,8 @@ export class PlayScene extends Phaser.Scene {
     this.misses++;
     const pos = this.eventPos(ev);
     this.spawnFloatingScore(pos.x, pos.y, 'MISS!', '#B65358');
+    // Missing a distraction costs time as well as breaking the combo.
+    this.penalizeTime(this.MISS_TIME_PENALTY);
     this.cameras.main.shake(120, 0.005);
     Audio.miss();
     this.removeEvent(ev, false);
@@ -1048,107 +1125,333 @@ export class PlayScene extends Phaser.Scene {
   }
 
   private drawEventArt(ev: ActiveEvent) {
+    // Background-integrated overlay: semi-transparent cues drawn on the real
+    // room object at its exact anchor and size, so the scene appears to react
+    // (door opens, screen lights, clock ticks) rather than a foreign cutout.
     const g = ev.art!;
     g.clear();
-    const x = ev.hitZone.x;
-    const y = ev.hitZone.y;
+    const { x, y } = this.eventPos(ev);
+    const w = ev.place.w;
+    const h = ev.place.h;
     const c = this.clock;
     const active = ev.state === 'grace' || ev.state === 'draining';
+    const resolving = ev.state === 'resolving';
+    const accent = ACCENT[ev.place.accent];
+    const tp = Phaser.Math.Clamp((c - ev.telegraphStart) / ev.place.telegraphMs, 0, 1);
+    const pulse = 0.5 + 0.5 * Math.sin(c / 150);
+    const OK = TOKENS.OLIVE_500;
+    // `painted` = the object is already drawn into the background (renderMode
+    // 'anchor'); draw light/motion cues ONLY. Integrated-art scenes have no such
+    // object, so those events draw a proxy shape plus cues.
+    const painted = ev.place.renderMode === 'anchor';
+    // shared green success tick for resolved states
+    const tick = (tx: number, ty: number, s = 1) => {
+      g.lineStyle(3, OK, 1);
+      g.lineBetween(tx - 7 * s, ty, tx - 2 * s, ty + 6 * s);
+      g.lineBetween(tx - 2 * s, ty + 6 * s, tx + 9 * s, ty - 7 * s);
+    };
 
     switch (ev.id) {
       case 'phone': {
-        const shake = active ? Math.round(Math.sin(c / 45) * 3) : Math.round(Math.sin(c / 90) * 1);
+        const shake = active && !resolving ? Math.round(Math.sin(c / 40) * 3) : 0;
         const px = x + shake;
-        const glow = 0.5 + 0.5 * Math.sin(c / 120);
-        g.fillStyle(0x9fd8ff, 0.3 + 0.4 * glow);
-        g.fillRect(px - 14, y - 9, 28, 18);
-        g.fillStyle(0xffffff, 0.5 * glow);
-        g.fillRect(px - 10, y - 6, 20, 3);
-        g.lineStyle(2, 0xe4dacb, 0.5);
-        g.lineBetween(px - 24, y - 2, px - 19, y - 4);
-        g.lineBetween(px + 19, y - 2, px + 24, y - 4);
+        if (painted) {
+          // Phone painted into the room: animate its screen light + buzz waves.
+          const buzz = 0.5 + 0.5 * Math.sin(c / 72);
+          g.fillStyle(TOKENS.STEEL_500, 0.07 + 0.09 * buzz);
+          g.fillEllipse(px, y, 58, 34);
+          g.fillStyle(0x9fd8ff, 0.32 + 0.30 * buzz);
+          g.fillRect(px - 11, y - 6, 22, 11);
+          g.lineStyle(2, TOKENS.PAPER_100, 0.45 + 0.35 * buzz);
+          g.lineBetween(px - 30, y - 8, px - 24, y - 12);
+          g.lineBetween(px - 31, y + 2, px - 24, y);
+          g.lineBetween(px + 24, y - 12, px + 30, y - 8);
+          g.lineBetween(px + 24, y, px + 31, y + 2);
+          break;
+        }
+        const pw = 26, ph = 44;
+        g.fillStyle(0x0c1017, 0.82);
+        g.fillRoundedRect(px - pw / 2, y - ph / 2, pw, ph, 5);
+        if (resolving) {
+          g.fillStyle(0x1b2029, 0.9);
+          g.fillRoundedRect(px - pw / 2 + 3, y - ph / 2 + 4, pw - 6, ph - 8, 3);
+          tick(px, y);
+        } else {
+          const glow = active ? (0.55 + 0.45 * Math.sin(c / 110)) : 0.28;
+          g.fillStyle(0x9fd8ff, glow);
+          g.fillRoundedRect(px - pw / 2 + 3, y - ph / 2 + 4, pw - 6, ph - 8, 3);
+          if (active) {
+            g.lineStyle(2, 0xbfe6ff, 0.5 * glow);
+            g.strokeCircle(px, y, 24 + 7 * Math.sin(c / 120));
+            g.strokeCircle(px, y, 33 + 7 * Math.sin(c / 120 + 1));
+          }
+        }
         break;
       }
-      case 'door': {
-        const open = active
-          ? Phaser.Math.Clamp((c - ev.activeAt) / 500, 0.15, 1)
-          : Phaser.Math.Clamp((c - ev.telegraphStart) / ev.place.telegraphMs, 0, 1) * 0.4;
-        const flick = 0.14 + 0.1 * Math.sin(c / 150);
-        g.fillStyle(0xd8893f, (0.14 + flick) * open);
-        g.fillTriangle(898, 64, 898, 372, 898 - (60 * open + 40), 372);
-        g.fillStyle(0xf0c070, 0.3 * open);
-        g.fillRect(890, 64, 10, 308);
-        g.fillStyle(0x140f16, 0.55 * open);
-        g.fillRect(898, 50, 10 * open, 300);
+      case 'door':
+      case 'hatch': {
+        if (painted) {
+          // Door painted into the room: warm light spills from the opening edge.
+          const dopen = active ? Phaser.Math.Clamp((c - ev.activeAt) / 520, 0.2, 1) : tp * 0.35;
+          const pl = x - w / 2 + 7, ptop = y - h / 2 + 10, pbot = y + h / 2 - 8;
+          const dpulse = 0.72 + 0.18 * Math.sin(c / 145);
+          g.fillStyle(TOKENS.LAMP_500, 0.11 * dopen * dpulse);
+          g.fillTriangle(pl, ptop, pl, pbot, pl - 92 * dopen, pbot + 24);
+          g.fillStyle(0xf0c070, 0.42 * dopen);
+          g.fillRect(pl - 2, ptop, 5, pbot - ptop);
+          g.lineStyle(2, TOKENS.PAPER_100, 0.32 * dopen);
+          g.lineBetween(pl - 6, ptop + 22, pl - 20, ptop + 16);
+          g.lineBetween(pl - 6, ptop + 36, pl - 24, ptop + 36);
+          break;
+        }
+        const left = x - w / 2, top = y - h / 2;
+        if (resolving) {
+          g.fillStyle(0x1a1420, 0.32); g.fillRect(left, top, w, h);
+          g.lineStyle(3, OK, 0.9); g.strokeRect(left + 2, top + 2, w - 4, h - 4);
+          tick(x, y);
+        } else {
+          const open = active ? Phaser.Math.Clamp((c - ev.activeAt) / 450, 0.2, 1) : tp * 0.35;
+          g.fillStyle(0x08080f, 0.5 * open);          // dark opening from hinge side
+          g.fillRect(left, top, w * open, h);
+          g.fillStyle(0xf0c070, 0.10 * open * (active ? 1 : 0.6)); // warm spill
+          g.fillRect(left, top, w, h);
+          g.fillStyle(0x2a1f16, 0.5 * open);          // swung leading edge
+          g.fillRect(left + Math.max(0, w * open - 6), top, 6, h);
+          g.lineStyle(2, accent, 0.35 + 0.45 * (active ? pulse : tp));
+          g.strokeRect(left, top, w, h);
+          if (active) {                                // something entering
+            const ax = left + w * open + 8;
+            g.fillStyle(accent, 0.85);
+            g.fillTriangle(ax, y - 9, ax, y + 9, ax + 9, y);
+          }
+        }
+        break;
+      }
+      case 'fridge': {
+        const left = x - w / 2, top = y - h / 2;
+        if (resolving) {
+          g.fillStyle(0x101a22, 0.3); g.fillRect(left, top, w, h);
+          g.lineStyle(3, OK, 0.9); g.strokeRect(left + 2, top + 2, w - 4, h - 4);
+          tick(x, y);
+        } else {
+          const open = active ? Phaser.Math.Clamp((c - ev.activeAt) / 450, 0.2, 1) : tp * 0.3;
+          g.fillStyle(0x0c1a24, 0.5 * open); g.fillRect(left, top, w * open, h);
+          g.fillStyle(0xbfe6ff, 0.10 * open); g.fillRect(left, top, w, h); // cold light
+          g.lineStyle(1, 0x9fd8ff, 0.45 * open);
+          for (let i = 1; i < 4; i++) { const sy = top + (h * i) / 4; g.lineBetween(left, sy, left + w * open, sy); }
+          g.lineStyle(2, accent, 0.35 + 0.45 * (active ? pulse : tp));
+          g.strokeRect(left, top, w, h);
+        }
         break;
       }
       case 'router': {
-        g.fillStyle(TOKENS.DANGER_500, 0.1 + 0.1 * Math.sin(c / 120));
-        g.fillEllipse(x, y, 92, 46);
-        const blink = Math.floor(c / 200) % 3;
-        for (let i = 0; i < 3; i++) {
-          g.fillStyle(TOKENS.DANGER_500, i === blink ? 1 : 0.3);
-          g.fillRect(x - 20 + i * 14, y + 4, 8, 6);
+        const bad = active && !resolving;
+        if (painted) {
+          // Router painted into the room: blink its LEDs + emit signal arcs only.
+          const pac = resolving ? OK : bad ? TOKENS.DANGER_500 : accent;
+          for (let i = 1; i <= 3; i++) {
+            const a = bad ? (0.35 + 0.4 * Math.sin(c / 120 - i)) : 0.55;
+            g.lineStyle(2, pac, Phaser.Math.Clamp(a, 0.1, 1));
+            g.beginPath(); g.arc(x, y - 6, 8 + i * 8, Math.PI * 1.15, Math.PI * 1.85, false); g.strokePath();
+          }
+          const bl = Math.floor(c / 180) % 3;
+          for (let i = 0; i < 3; i++) {
+            g.fillStyle(bad ? TOKENS.DANGER_500 : OK, bad ? (i === bl ? 1 : 0.3) : 0.85);
+            g.fillRect(x - 16 + i * 12, y + 5, 7, 4);
+          }
+          if (resolving) tick(x, y);
+          break;
         }
+        const pw = Math.min(w, 76), ph = Math.min(h, 42);
+        g.fillStyle(0x0e1219, 0.7);
+        g.fillRoundedRect(x - pw / 2, y - ph / 2, pw, ph, 4);
+        const arcC = resolving ? OK : bad ? TOKENS.DANGER_500 : accent;
+        for (let i = 1; i <= 3; i++) {                 // signal arcs
+          const a = bad ? (0.35 + 0.4 * Math.sin(c / 120 - i)) : 0.6;
+          g.lineStyle(2, arcC, Phaser.Math.Clamp(a, 0.1, 1));
+          g.beginPath();
+          g.arc(x, y - ph / 2 + 2, 8 + i * 7, Math.PI * 1.15, Math.PI * 1.85, false);
+          g.strokePath();
+        }
+        const blink = Math.floor(c / 180) % 3;
+        for (let i = 0; i < 3; i++) {                  // status LEDs
+          g.fillStyle(bad ? TOKENS.DANGER_500 : OK, bad ? (i === blink ? 1 : 0.3) : 0.9);
+          g.fillRect(x - 18 + i * 13, y + 2, 8, 5);
+        }
+        if (resolving) tick(x, y - 1);
         break;
       }
       case 'window': {
-        const sway = Math.sin(c / 300) * 8;
-        g.fillStyle(0xb0c0d8, 0.1);
-        for (let i = 0; i < 5; i++) {
-          const cx = x - 110 + i * 55 + sway * (i % 2 ? 1 : -1);
-          g.fillRect(cx, y - 68, 6, 136);
+        // A bright feature lighting up (TV, viewport, street glass, lamp): glow
+        // fill sized to the feature + drifting light streaks + soft inner-edge
+        // glow. No imposed frame, so it blends onto whatever it anchors to.
+        const left = x - w / 2, top = y - h / 2;
+        const bright = resolving ? 0.05 : active ? (0.16 + 0.12 * pulse) : (0.05 + 0.06 * tp);
+        g.fillStyle(0xbfe6ff, bright);
+        g.fillRect(left, top, w, h);
+        if (!resolving) {
+          for (let i = 0; i < 4; i++) {
+            const t = c / 900 + i * 0.6;
+            const sx = left + ((t * w * 0.5) % w);
+            const sy = top + h * 0.18 + (((i * h) / 3 + Math.sin(t * 2) * 10) % (h * 0.7));
+            g.fillStyle(accent, active ? 0.7 : 0.4);
+            g.fillRect(Math.round(sx), Math.round(sy), 10, 3);
+          }
+          g.lineStyle(2, accent, 0.25 + 0.35 * (active ? pulse : tp));
+          g.strokeRect(left + 2, top + 2, w - 4, h - 4);
         }
-        for (let i = 0; i < 3; i++) {
-          const t = c / 1000 + i * 0.7;
-          const lx = x - 80 + ((t * 46) % 200);
-          const ly = y - 40 + Math.sin(t * 2) * 18 + ((t * 22) % 80);
-          g.fillStyle(0x6a8a4a, 0.7);
-          g.fillRect(Math.round(lx), Math.round(ly), 4, 3);
-        }
+        if (resolving) { g.fillStyle(TOKENS.INK_950, 0.16); g.fillRect(left, top, w, h); tick(x, y); }
         break;
       }
       case 'charger': {
         const p = 0.5 + 0.5 * Math.sin(c / 140);
-        g.lineStyle(2, TOKENS.DANGER_500, 0.6 + 0.4 * p);
-        g.strokeRect(x - 16, y - 10, 30, 20);
-        g.fillStyle(TOKENS.DANGER_500, 0.6 + 0.4 * p);
-        g.fillRect(x + 14, y - 4, 3, 8);
-        g.fillRect(x - 13, y - 7, 8, 14);
-        if (Math.floor(c / 160) % 2 === 0) {
+        const bw = 30, bh = 18;
+        const col = resolving ? OK : active ? TOKENS.DANGER_500 : accent;
+        g.lineStyle(2, col, 0.7 + 0.3 * p);
+        g.strokeRoundedRect(x - bw / 2, y - bh / 2, bw, bh, 2);
+        g.fillStyle(col, 0.9);
+        g.fillRect(x + bw / 2, y - 4, 3, 8);
+        const lvl = resolving ? 1 : active ? 0.22 : 0.5;
+        g.fillStyle(col, 0.85);
+        g.fillRect(x - bw / 2 + 3, y - bh / 2 + 3, (bw - 6) * lvl, bh - 6);
+        if (active && !resolving && Math.floor(c / 160) % 2 === 0) {
           g.fillStyle(0xf0c070, 0.9);
-          g.fillRect(x - 2, y + 14, 3, 3);
-          g.fillRect(x + 4, y + 18, 2, 2);
+          g.fillRect(x - 2, y + bh / 2 + 3, 3, 3);
+          g.fillRect(x + 4, y + bh / 2 + 7, 2, 2);
         }
+        if (resolving) tick(x + bw / 2 + 8, y - 2);
         break;
       }
       case 'sleepiness': {
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < 3; i++) {                  // steam curls off the mug
           const t = c / 600 + i * 0.8;
           const fx = x + Math.sin(t) * 10;
-          const fy = y - 10 - ((t * 14) % 40);
-          g.fillStyle(0x6a8a6a, 0.32);
-          g.fillEllipse(fx, fy, 26 - i * 4, 16 - i * 2);
+          const fy = y - 8 - ((t * 14) % 40);
+          g.fillStyle(0x9fb0c0, 0.30);
+          g.fillEllipse(fx, fy, 24 - i * 4, 15 - i * 2);
         }
-        const v = 0.1 + 0.06 * Math.sin(c / 500);
-        g.fillStyle(TOKENS.INK_950, v);
-        g.fillRect(0, 0, UI.W, 58);
-        g.fillRect(0, UI.H - 58, UI.W, 58);
+        if (active && !resolving) {                    // drowsiness closes in
+          const v = 0.12 + 0.06 * Math.sin(c / 500);
+          g.fillStyle(TOKENS.INK_950, v);
+          g.fillRect(0, 0, UI.W, 64);
+          g.fillRect(0, UI.H - 64, UI.W, 64);
+        }
+        if (resolving) tick(x, y);
+        break;
+      }
+      case 'cat':
+      case 'dog':
+      case 'pigeon': {
+        // Shadowy intruder crouched on the surface: silhouette + glowing eyes.
+        const bw = w * 0.66, bh = h * 0.5;
+        g.fillStyle(0x0b0b12, resolving ? 0.22 : 0.42);
+        g.fillEllipse(x, y + h * 0.14, bw, bh);
+        g.fillStyle(0x0b0b12, resolving ? 0.26 : 0.5);
+        g.fillEllipse(x, y - h * 0.1, bw * 0.55, bh * 0.62);
+        if (ev.id === 'pigeon') {
+          g.fillStyle(0xd8a24a, 0.85);
+          g.fillTriangle(x + bw * 0.26, y - h * 0.12, x + bw * 0.5, y - h * 0.14, x + bw * 0.26, y - h * 0.04);
+        } else {
+          const ex = bw * 0.26, ey = h * 0.3;
+          g.fillStyle(0x0b0b12, resolving ? 0.26 : 0.5);
+          g.fillTriangle(x - ex, y - ey, x - ex * 0.35, y - ey, x - ex * 0.68, y - h * 0.1);
+          g.fillTriangle(x + ex, y - ey, x + ex * 0.35, y - ey, x + ex * 0.68, y - h * 0.1);
+        }
+        if (!resolving) {
+          const eg = active ? (0.6 + 0.4 * Math.sin(c / 140)) : 0.5;
+          g.fillStyle(accent, eg);
+          g.fillCircle(x - bw * 0.16, y - h * 0.1, 3.2);
+          g.fillCircle(x + bw * 0.16, y - h * 0.1, 3.2);
+        } else {                                        // shooed away
+          g.lineStyle(2, OK, 0.7);
+          g.lineBetween(x + bw * 0.4, y, x + bw * 0.8, y - 6);
+          g.lineBetween(x + bw * 0.4, y + 8, x + bw * 0.85, y + 4);
+          tick(x, y - h * 0.1);
+        }
+        break;
+      }
+      case 'crow': {
+        // Thieving bird: dark silhouette with a beak and flapping wings.
+        if (resolving) { tick(x, y); break; }
+        const flap = Math.sin(c / 90) * 8;
+        g.fillStyle(0x0b0b12, 0.82);
+        g.fillEllipse(x, y, 34, 22);
+        g.fillEllipse(x - 16, y - 9, 18, 12);
+        g.fillStyle(0xd8a24a, 0.9);
+        g.fillTriangle(x - 30, y - 9, x - 22, y - 12, x - 22, y - 5);
+        g.fillStyle(0x0b0b12, 0.72);
+        g.fillTriangle(x + 2, y - 4, x + 26, y - 14 - flap, x + 20, y + 4);
+        g.fillTriangle(x - 2, y - 4, x - 8, y - 16 - flap, x - 4, y + 4);
+        break;
+      }
+      case 'drone': {
+        // Quadcopter: body, spinning rotor blur, blinking status light.
+        if (resolving) { tick(x, y); break; }
+        g.fillStyle(0x22262e, 0.85);
+        g.fillRoundedRect(x - 15, y - 6, 30, 12, 3);
+        for (const dx of [-26, 26]) {
+          g.fillStyle(0x3a4048, 0.8);
+          g.fillRect(x + (dx > 0 ? 13 : -15), y - 2, Math.abs(dx) - 13, 3);
+          g.lineStyle(2, 0x9fb0c0, 0.4 + 0.4 * Math.abs(Math.sin(c / 30)));
+          g.strokeEllipse(x + dx, y - 6, 28, 7);
+        }
+        g.fillStyle(Math.floor(c / 250) % 2 === 0 ? TOKENS.DANGER_500 : 0x551515, 1);
+        g.fillCircle(x, y + 5, 3);
+        break;
+      }
+      case 'shirt': {
+        // Laundry flapping in the wind.
+        if (resolving) { tick(x, y); break; }
+        const sway = Math.sin(c / 160) * 6;
+        g.fillStyle(0xcdd6e0, 0.82);
+        g.fillRect(x - 16, y - 14, 32, 30);
+        g.fillTriangle(x - 16, y - 14, x - 30, y - 2 + sway, x - 16, y + 4);
+        g.fillTriangle(x + 16, y - 14, x + 30, y - 2 - sway, x + 16, y + 4);
+        g.fillStyle(0x0b0b12, 0.15);
+        g.fillRect(x - 6, y - 16, 12, 5);
+        break;
+      }
+      case 'textbook': {
+        // Open book with a few loose sheets fluttering off it.
+        if (resolving) { tick(x, y); break; }
+        g.fillStyle(0x7a5230, 0.85);
+        g.fillRect(x - 22, y - 2, 44, 12);
+        g.fillStyle(TOKENS.PAPER_100, 0.9);
+        g.fillTriangle(x, y - 6, x - 22, y - 1, x - 19, y - 11);
+        g.fillTriangle(x, y - 6, x + 22, y - 1, x + 19, y - 11);
+        for (let i = 0; i < 3; i++) {
+          const t = c / 500 + i * 0.8;
+          const fx = x - 10 + ((t * 26) % 40);
+          const fy = y - 16 - Math.sin(t * 2) * 6;
+          g.fillStyle(TOKENS.PAPER_100, 0.7);
+          g.fillRect(Math.round(fx), Math.round(fy), 8, 6);
+        }
+        break;
+      }
+      case 'mosquito':
+      case 'fly':
+      case 'moth':
+      case 'wasp': {
+        // Fallback only (pests normally keep their clean sprite).
+        if (resolving) { tick(x, y); break; }
+        const bob = Math.sin(c / 70) * 3;
+        g.fillStyle(0x141018, 0.85);
+        g.fillEllipse(x, y + bob, 12, 8);
+        const wf = 0.5 + 0.5 * Math.abs(Math.sin(c / 40));
+        g.fillStyle(0xcfd8e0, 0.35 + 0.25 * wf);
+        g.fillEllipse(x - 9, y - 3 + bob, 12 * wf + 4, 7);
+        g.fillEllipse(x + 9, y - 3 + bob, 12 * wf + 4, 7);
         break;
       }
       default: {
-        // Universal readable fallback for an unavailable family/state texture.
-        const accent = ACCENT[ev.place.accent];
-        const pulse = 0.5 + 0.5 * Math.sin(c / 140);
+        // Universal readable fallback for an unknown event id.
+        const pulse2 = 0.5 + 0.5 * Math.sin(c / 140);
         g.fillStyle(TOKENS.INK_950, 0.9);
         g.fillRoundedRect(x - 25, y - 25, 50, 50, 6);
-        g.lineStyle(3, accent, 0.65 + pulse * 0.3);
+        g.lineStyle(3, accent, 0.65 + pulse2 * 0.3);
         g.strokeRoundedRect(x - 23, y - 23, 46, 46, 5);
-        if (ev.state === 'resolving') {
-          g.lineStyle(4, TOKENS.OLIVE_500, 1);
-          g.lineBetween(x - 12, y, x - 3, y + 9);
-          g.lineBetween(x - 3, y + 9, x + 14, y - 10);
-        } else {
+        if (resolving) { tick(x, y); }
+        else {
           g.fillStyle(accent, 1);
           g.fillRect(x - 3, y - 14, 6, 20);
           g.fillRect(x - 3, y + 11, 6, 6);
@@ -1251,8 +1554,8 @@ export class PlayScene extends Phaser.Scene {
     this.spawnParticles(sx, sy, TOKENS.OLIVE_500);
 
     if (type === 'clock') {
-      this.timeLeft += 6;
-      this.boostBanner('+6 SECONDS', '#71819D');
+      this.addTime(this.CLOCK_BOOST_SECONDS);
+      this.boostBanner(`+${this.CLOCK_BOOST_SECONDS} SECONDS`, '#71819D');
       return;
     }
     this.activeBoost = { type, until: this.clock + 6000 };
@@ -1346,7 +1649,7 @@ export class PlayScene extends Phaser.Scene {
     if (this.mode !== 'doomSprint') {
       const newOnes = Object.values(this.location.events).filter((p) => p.introNight === this.nightId);
       if (newOnes.length) {
-        const names = newOnes.map((p) => `${p.icon} ${p.displayName}`).join('    ');
+        const names = newOnes.map((p, i) => `${i + 1}. ${p.displayName.toUpperCase()}`).join('    ');
         const nt = this.add.text(UI.CX, 306, `NEW TONIGHT:  ${names}`, {
           fontSize: '9px', fontFamily: '"Press Start 2P", monospace', color: '#7F8D4B', align: 'center',
         }).setOrigin(0.5);

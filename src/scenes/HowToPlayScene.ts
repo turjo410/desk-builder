@@ -9,19 +9,19 @@ const STEPS = [
   {
     title: 'STEP 1: WATCH THE ROOM',
     body: 'Your study progress fills automatically.\nBut distractions will appear!\nEach one drains your progress.',
-    icon: '👁️',
+    icon: 'SCAN',
     color: '#7F8D4B',
   },
   {
     title: 'STEP 2: CLICK TO RESOLVE',
     body: 'When an alert appears, find the\nglowing object in the room.\nClick it before time runs out!',
-    icon: '🖱️',
+    icon: 'CLICK',
     color: '#D8893F',
   },
   {
     title: 'STEP 3: LOCK IN!',
     body: 'At 35% you enter LOCK IN mode.\nAt 75% the FINAL PUSH begins.\nHit 100% to clear the night!',
-    icon: '🔒',
+    icon: '100%',
     color: '#B65358',
   },
 ];
@@ -41,8 +41,11 @@ export class HowToPlayScene extends Phaser.Scene {
   private renderStep() {
     this.children.removeAll(true);
 
+    if (this.textures.exists('bg_day1')) {
+      this.add.image(0, 0, 'bg_day1').setOrigin(0, 0).setAlpha(0.46);
+    }
     const bg = this.add.graphics();
-    bg.fillStyle(TOKENS.NIGHT_900, 1);
+    bg.fillStyle(TOKENS.INK_950, 0.72);
     bg.fillRect(0, 0, UI.W, UI.H);
 
     // Step dots
@@ -74,9 +77,13 @@ export class HowToPlayScene extends Phaser.Scene {
       color: '#E4DACB',
     }).setOrigin(0.5);
 
-    // Icon
+    // Large pixel-font action glyph (never an OS-dependent emoji).
     this.add.text(UI.CX, 168, s.icon, {
-      fontSize: '52px',
+      fontSize: '30px',
+      fontFamily: '"Press Start 2P", monospace',
+      color: s.color,
+      stroke: '#0C0B14',
+      strokeThickness: 4,
     }).setOrigin(0.5);
 
     // Title
