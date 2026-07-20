@@ -1,0 +1,77 @@
+import type { NightDef } from '../types/game.ts';
+
+// v2 rebalance — Night 1 is gentle and learnable; difficulty ramps hard from Night 4.
+// Concurrency:  N1-2 = 1,  N3-4 = 2,  N5-7 = 3  (multiple items in view)
+// Drain:        doubles from N1→N7 so late nights feel genuinely threatening.
+export const NIGHTS: NightDef[] = [
+  {
+    id: 1,
+    title: 'Just Start',
+    baseTimeSeconds: 75,
+    focusRateByPhase: { warmup: 2.8, lockin: 2.4, finalpush: 2.2 },
+    drainRate: 0.45,
+    availableEvents: ['phone', 'door', 'mosquito'],
+    maxConcurrency: 1,
+    spawnIntervalMs: 6000,
+  },
+  {
+    id: 2,
+    title: 'Connection Issues',
+    baseTimeSeconds: 76,
+    focusRateByPhase: { warmup: 2.5, lockin: 2.2, finalpush: 2.0 },
+    drainRate: 0.58,
+    availableEvents: ['phone', 'door', 'mosquito', 'router', 'window'],
+    maxConcurrency: 1,
+    spawnIntervalMs: 5000,
+  },
+  {
+    id: 3,
+    title: 'Desk Invasion',
+    baseTimeSeconds: 78,
+    focusRateByPhase: { warmup: 2.3, lockin: 2.0, finalpush: 1.8 },
+    drainRate: 0.68,
+    availableEvents: ['phone', 'door', 'mosquito', 'router', 'window', 'charger', 'cat'],
+    maxConcurrency: 2,
+    spawnIntervalMs: 4200,
+  },
+  {
+    id: 4,
+    title: 'The Slump',
+    baseTimeSeconds: 80,
+    focusRateByPhase: { warmup: 2.1, lockin: 1.85, finalpush: 1.65 },
+    drainRate: 0.80,
+    availableEvents: ['phone', 'door', 'mosquito', 'router', 'window', 'charger', 'cat', 'sleepiness'],
+    maxConcurrency: 2,
+    spawnIntervalMs: 3600,
+  },
+  {
+    id: 5,
+    title: 'Momentum',
+    baseTimeSeconds: 85,
+    focusRateByPhase: { warmup: 2.0, lockin: 1.75, finalpush: 1.55 },
+    drainRate: 0.90,
+    availableEvents: ['phone', 'door', 'mosquito', 'router', 'window', 'charger', 'cat', 'sleepiness'],
+    maxConcurrency: 3,
+    spawnIntervalMs: 3200,
+  },
+  {
+    id: 6,
+    title: 'Crunch Time',
+    baseTimeSeconds: 90,
+    focusRateByPhase: { warmup: 1.9, lockin: 1.65, finalpush: 1.45 },
+    drainRate: 1.00,
+    availableEvents: ['phone', 'door', 'mosquito', 'router', 'window', 'charger', 'cat', 'sleepiness'],
+    maxConcurrency: 3,
+    spawnIntervalMs: 2800,
+  },
+  {
+    id: 7,
+    title: 'Exam Eve',
+    baseTimeSeconds: 95,
+    focusRateByPhase: { warmup: 1.8, lockin: 1.55, finalpush: 1.38 },
+    drainRate: 1.08,
+    availableEvents: ['phone', 'door', 'mosquito', 'router', 'window', 'charger', 'cat', 'sleepiness'],
+    maxConcurrency: 3,
+    spawnIntervalMs: 2500,
+  },
+];
